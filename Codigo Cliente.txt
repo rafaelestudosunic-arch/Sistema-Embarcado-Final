@@ -1,0 +1,166 @@
+/**
+ * @file client.c
+ * @brief Cliente de Chat Multi-Threaded
+ * * Este programa conecta-se ao servidor de chat.
+ * Funcionalidades:
+ * - Conecta via TCP Socket.
+ * - Thread 1: send_msg_handler (Lê teclado -> Envia socket).
+ * - Thread 2: recv_msg_handler (Lê socket -> Imprime tela).
+ * * @author Gemini Assistant
+ * @version 1.0
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <pthread.h>
+
+#define LENGTH 2048
+
+/* --- Variáveis Globais --- */
+// Necessárias para acesso em ambas as threads
+volatile sig_atomic_t flag = 0;
+int sockfd = 0;
+char name[32];
+
+/* --- Utilitários --- */
+void str_trim_lf (char* arr, int length) {
+  int i;
+  for (i = 0; i < length; i++) { // Remove \n
+    if (arr[i] == '\n') {
+      arr[i] = '\0';
+      break;
+    }
+  }
+}
+
+void catch_ctrl_c_and_exit(int sig) {
+    flag = 1;
+}
+
+/**
+ * @brief Thread responsável por ENVIAR mensagens.
+ * Lê a entrada padrão (teclado) e envia ao servidor.
+ */
+void *send_msg_handler(void *arg) {
+  char buffer[LENGTH] = {};
+  char message[LENGTH + 32] = {};
+
+  while(1) {
+  	str_overwrite_stdout();
+    fgets(buffer, LENGTH, stdin);
+    str_trim_lf(buffer, LENGTH);
+
+    if (strcmp(buffer, "exit") == 0) {
+      break;
+    } else {
+      // Formata: "Nome: Mensagem"
+      sprintf(message, "%s: %s\n", name, buffer);
+      send(sockfd, message, strlen(message), 0);
+    }
+
+	bzero(buffer, LENGTH);
+    bzero(message, LENGTH + 32);
+  }
+  
+  catch_ctrl_c_and_exit(2);
+}
+
+/**
+ * @brief Thread responsável por RECEBER mensagens.
+ * Fica bloqueada esperando dados do servidor e imprime na tela assim que chegam.
+ */
+void *recv_msg_handler(void *arg) {
+	char message[LENGTH] = {};
+  while (1) {
+    int receive = recv(sockfd, message, LENGTH, 0);
+    
+    if (receive > 0) {
+      printf("%s", message);
+      str_overwrite_stdout(); // Restaura o prompt ">"
+    } else if (receive == 0) {
+			break;
+    } else {
+			// -1 erro
+		}
+		memset(message, 0, sizeof(message));
+  }
+}
+
+int main(int argc, char **argv){
+	if(argc != 3){
+		printf("Uso: %s <IP_Servidor> <Porta>\nExemplo: ./client 127.0.0.1 8080\n", argv[0]);
+		return EXIT_FAILURE;
+	}
+
+	char *ip = argv[1];
+	int port = atoi(argv[2]);
+
+    // Captura de CTRL+C para saída graciosa
+	signal(SIGINT, catch_ctrl_c_and_exit);
+
+	printf("Digite seu nome: ");
+	fgets(name, 32, stdin);
+	str_trim_lf(name, strlen(name));
+
+	if (strlen(name) > 32 || strlen(name) < 2){
+		printf("Nome deve ter entre 2 e 30 caracteres.\n");
+		return EXIT_FAILURE;
+	}
+
+	struct sockaddr_in server_addr;
+
+	/* Configuração do Socket */
+	sockfd = socket(AF_INET, SOCK_STREAM, 0);
+	server_addr.sin_family = AF_INET;
+	server_addr.sin_addr.s_addr = inet_addr(ip);
+	server_addr.sin_port = htons(port);
+
+    /* Conexão ao Servidor */
+	int err = connect(sockfd, (struct sockaddr *)&server_addr, sizeof(server_addr));
+	if (err == -1) {
+		printf("ERRO: Nao foi possivel conectar ao servidor.\n");
+		return EXIT_FAILURE;
+	}
+
+	// Envia o nome do usuário no início
+	send(sockfd, name, 32, 0);
+
+	printf("=== BEM VINDO AO CHAT ===\n(Digite 'exit' ou CTRL+C para sair)\n");
+
+    /* Criação das Threads de I/O */
+	pthread_t send_msg_thread;
+    if(pthread_create(&send_msg_thread, NULL, (void *) send_msg_handler, NULL) != 0){
+		printf("ERRO: pthread create (send)\n");
+        return EXIT_FAILURE;
+	}
+
+	pthread_t recv_msg_thread;
+    if(pthread_create(&recv_msg_thread, NULL, (void *) recv_msg_handler, NULL) != 0){
+		printf("ERRO: pthread create (recv)\n");
+		return EXIT_FAILURE;
+	}
+
+    /* Loop principal aguardando sinal de saída */
+	while (1){
+		if(flag){
+			printf("\nSaindo...\n");
+			break;
+		}
+	}
+
+	close(sockfd);
+	return EXIT_SUCCESS;
+}
+
+/* Auxiliar para manter o prompt visual bonito */
+void str_overwrite_stdout() {
+  printf("%s", "> ");
+  fflush(stdout);
+}
